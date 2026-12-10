@@ -25,7 +25,7 @@ func currentProcessCPUTimeSec() -> Double {
     return user + sys
 }
 
-// MARK: - 18-part Vector Fox Model (mirrors Typetoon's 18-polygon character)
+// MARK: - 50 Distinct 18-Part Vector Characters (unique silhouette + palette per character)
 
 struct VectorPart {
     let points: [CGPoint] // normalized 0..100
@@ -33,24 +33,30 @@ struct VectorPart {
     let colorBottom: NSColor
 }
 
-let foxParts: [VectorPart] = (0..<18).map { i in
-    let angle = Double(i) * (2.0 * .pi / 18.0)
-    let cx = 50.0 + cos(angle) * 18.0
-    let cy = 50.0 + sin(angle) * 18.0
-    let r = 16.0 + Double(i % 4) * 5.0
-    let pts = (0..<5).map { k -> CGPoint in
-        let a = angle + Double(k) * (2.0 * .pi / 5.0)
-        return CGPoint(x: cx + cos(a) * r, y: cy + sin(a) * r)
+let characterCatalog: [[VectorPart]] = (0..<50).map { charIdx in
+    let baseHue = CGFloat((charIdx * 37) % 100) / 100.0
+    let sides = 4 + (charIdx % 4) // 4..7 vertex polygons
+    let angleOffset = Double(charIdx) * 0.23
+    return (0..<18).map { i in
+        let angle = angleOffset + Double(i) * (2.0 * .pi / 18.0)
+        let rad = 14.0 + Double((i + charIdx) % 5) * 3.2
+        let cx = 50.0 + cos(angle) * rad
+        let cy = 50.0 + sin(angle) * rad
+        let r = 13.0 + Double((i * 3 + charIdx) % 5) * 3.5
+        let pts = (0..<sides).map { k -> CGPoint in
+            let a = angle + Double(k) * (2.0 * .pi / Double(sides))
+            return CGPoint(x: cx + cos(a) * r, y: cy + sin(a) * r)
+        }
+        let hue = (baseHue + CGFloat(i) * 0.025).truncatingRemainder(dividingBy: 1.0)
+        return VectorPart(
+            points: pts,
+            colorTop: NSColor(calibratedHue: hue, saturation: 0.72, brightness: 0.96, alpha: 0.95),
+            colorBottom: NSColor(calibratedHue: hue, saturation: 0.88, brightness: 0.60, alpha: 0.95)
+        )
     }
-    let hue = CGFloat((i * 17) % 100) / 100.0
-    return VectorPart(
-        points: pts,
-        colorTop: NSColor(calibratedHue: hue, saturation: 0.75, brightness: 0.95, alpha: 0.95),
-        colorBottom: NSColor(calibratedHue: hue, saturation: 0.85, brightness: 0.65, alpha: 0.95)
-    )
 }
 
-func renderCharacterCGImage(side: CGFloat, scale: CGFloat) -> CGImage {
+func renderCharacterCGImage(parts: [VectorPart], side: CGFloat, scale: CGFloat) -> CGImage {
     let w = Int(side * scale)
     let h = Int(side * scale)
     let cs = CGColorSpaceCreateDeviceRGB()
@@ -60,7 +66,7 @@ func renderCharacterCGImage(side: CGFloat, scale: CGFloat) -> CGImage {
     )!
     ctx.scaleBy(x: scale, y: scale)
     let step = side / 100.0
-    for part in foxParts {
+    for part in parts {
         ctx.saveGState()
         let path = CGMutablePath()
         for (idx, p) in part.points.enumerated() {
@@ -83,10 +89,19 @@ func renderCharacterCGImage(side: CGFloat, scale: CGFloat) -> CGImage {
     return ctx.makeImage()!
 }
 
-// MARK: - Faithful 3-Second "Hard Fall" Physics (0.9s quadratic drop + impact squash +55%/-55% + 2.1s damped hops + dust)
+// MARK: - 5 Mixed Movement Kinds across the 50 Characters
 
-struct HardFallPose {
-    var offsetY: CGFloat = -42.75
+enum MoveKind: Int, CaseIterable {
+    case hardFall = 0
+    case spinBounce = 1
+    case pulseHop = 2
+    case pendulumSwing = 3
+    case shakeDrop = 4
+}
+
+struct AnimPose {
+    var offsetX: CGFloat = 0.0
+    var offsetY: CGFloat = 0.0
     var scaleX: CGFloat = 1.0
     var scaleY: CGFloat = 1.0
     var degrees: Double = 0.0
@@ -94,39 +109,82 @@ struct HardFallPose {
     var dustSpread: CGFloat = 0.0
     var dustAlpha: Double = 0.0
 
-    static func evaluate(at t: Double, phase: Double, side: CGFloat = 90.0) -> HardFallPose {
+    static func evaluate(kind: MoveKind, at t: Double, phase: Double, side: CGFloat = 90.0) -> AnimPose {
         let local = (t + phase).truncatingRemainder(dividingBy: 3.0)
-        let dropDist = side * 0.475 // 42.75 pt for side=90 (matches Typetoon 0.475 * side)
-        if local < 0.9 {
-            let u = local / 0.9
-            let y = -dropDist * CGFloat(1.0 - u * u)
-            return HardFallPose(
-                offsetY: y,
-                scaleX: CGFloat(1.0 - 0.06 * u),
-                scaleY: CGFloat(1.0 + 0.08 * u),
-                degrees: -6.0 * (1.0 - u),
-                opacity: 0.85 + 0.15 * u,
-                dustSpread: 0,
-                dustAlpha: 0
+        let dropDist = side * 0.475
+        switch kind {
+        case .hardFall:
+            if local < 0.9 {
+                let u = local / 0.9
+                return AnimPose(offsetY: -dropDist * CGFloat(1.0 - u * u), scaleX: CGFloat(1.0 - 0.06 * u), scaleY: CGFloat(1.0 + 0.08 * u), degrees: -6.0 * (1.0 - u), opacity: 0.85 + 0.15 * u)
+            } else {
+                let dt = local - 0.9
+                let decay = exp(-2.2 * dt)
+                let hop = abs(sin(dt * .pi * 2.4)) * Double(dropDist * 0.45) * decay
+                let ring = cos(dt * 14.0) * exp(-4.5 * dt)
+                return AnimPose(
+                    offsetY: CGFloat(-hop),
+                    scaleX: CGFloat(max(0.65, 1.0 + 0.55 * ring)),
+                    scaleY: CGFloat(max(0.45, 1.0 - 0.55 * ring)),
+                    degrees: sin(dt * 8.0) * 12.0 * decay,
+                    opacity: 1.0,
+                    dustSpread: CGFloat(min(dt, 0.75) * 32.0),
+                    dustAlpha: max(0.0, 1.0 - dt / 0.75) * 0.55
+                )
+            }
+        case .spinBounce:
+            let s = sin(local * .pi * 2.0 / 1.5)
+            return AnimPose(
+                offsetY: CGFloat(-abs(s) * 28.0),
+                scaleX: CGFloat(1.0 + 0.14 * s),
+                scaleY: CGFloat(1.0 - 0.14 * s),
+                degrees: (local / 3.0) * 360.0,
+                opacity: 0.9 + 0.1 * abs(s),
+                dustSpread: CGFloat((1.0 - abs(s)) * 22.0),
+                dustAlpha: max(0.0, 0.35 - abs(s) * 0.35)
             )
-        } else {
-            let dt = local - 0.9 // 0 ..< 2.1s
-            let decay = exp(-2.2 * dt)
-            let hop = abs(sin(dt * .pi * 2.4)) * Double(dropDist * 0.45) * decay
-            let ring = cos(dt * 14.0) * exp(-4.5 * dt)
-            let sx = max(0.65, 1.0 + 0.55 * ring)
-            let sy = max(0.45, 1.0 - 0.55 * ring)
-            let rot = sin(dt * 8.0) * 12.0 * decay
-            let dustLife = max(0.0, 1.0 - dt / 0.75)
-            return HardFallPose(
+        case .pulseHop:
+            let p = sin(local * .pi * 2.0)
+            let hop = abs(sin(local * .pi)) * 22.0
+            return AnimPose(
                 offsetY: CGFloat(-hop),
-                scaleX: CGFloat(sx),
-                scaleY: CGFloat(sy),
-                degrees: rot,
-                opacity: 1.0,
-                dustSpread: CGFloat(min(dt, 0.75) * 32.0),
-                dustAlpha: dustLife * 0.55
+                scaleX: CGFloat(1.0 + 0.25 * p),
+                scaleY: CGFloat(1.0 + 0.25 * p),
+                degrees: p * 8.0,
+                opacity: 0.75 + 0.25 * abs(p),
+                dustSpread: CGFloat(abs(p) * 18.0),
+                dustAlpha: max(0.0, 0.4 - hop / 40.0)
             )
+        case .pendulumSwing:
+            let sw = sin(local * .pi * 2.0 / 3.0)
+            return AnimPose(
+                offsetX: CGFloat(sw * 24.0),
+                offsetY: CGFloat(-abs(sw) * 10.0),
+                scaleX: 1.0,
+                scaleY: 1.0,
+                degrees: sw * 28.0,
+                opacity: 1.0,
+                dustSpread: CGFloat(abs(sw) * 16.0),
+                dustAlpha: abs(sw) * 0.3
+            )
+        case .shakeDrop:
+            if local < 0.6 {
+                let sh = sin(local * 45.0) * 8.0
+                return AnimPose(offsetX: CGFloat(sh), offsetY: -34.0, degrees: sh * 1.4, opacity: 1.0)
+            } else {
+                let dt = local - 0.6
+                let decay = exp(-2.5 * dt)
+                let ring = cos(dt * 12.0) * decay
+                return AnimPose(
+                    offsetY: CGFloat(-abs(sin(dt * 5.0)) * 16.0 * decay),
+                    scaleX: CGFloat(1.0 + 0.35 * ring),
+                    scaleY: CGFloat(1.0 - 0.35 * ring),
+                    degrees: ring * 10.0,
+                    opacity: 1.0,
+                    dustSpread: CGFloat(min(dt, 0.7) * 28.0),
+                    dustAlpha: max(0.0, 1.0 - dt / 0.7) * 0.5
+                )
+            }
         }
     }
 }
@@ -135,11 +193,7 @@ final class BenchCounters {
     static var bodyRuns: Int = 0
 }
 
-// MARK: - Mode A: Typetoon 1.0 Anti-pattern SwiftUI
-// - 50 individual TimelineViews running Hard Fall
-// - Per-frame .environment writes
-// - Redraws 18 polygons with gradients + shadow in SwiftUI.Canvas every frame
-// - .overlay ForEach drawing 4 impact dust circles per character (200 dust views)
+// MARK: - Mode A: Anti-pattern SwiftUI (50 unique characters, 5 mixed moves, 50x Timeline + .environment + redrawn Canvas + 200 Dust)
 
 private struct WrittenEnvKey: EnvironmentKey { static let defaultValue: Double = 0 }
 private struct PaintedEnvKey: EnvironmentKey { static let defaultValue: Double = 0 }
@@ -157,6 +211,7 @@ extension EnvironmentValues {
 struct BadCharacterCanvas: View {
     @Environment(\.writtenVal) private var written
     @Environment(\.paintedVal) private var painted
+    let parts: [VectorPart]
     let side: CGFloat
 
     var body: some View {
@@ -165,7 +220,7 @@ struct BadCharacterCanvas: View {
             let step = min(size.width, size.height) / 100.0
             let alphaMod = 0.85 + 0.15 * abs(sin(written + painted))
             context.addFilter(.shadow(color: .black.opacity(0.25), radius: 2, y: 2))
-            for part in foxParts {
+            for part in parts {
                 var path = Path()
                 for (idx, p) in part.points.enumerated() {
                     let pt = CGPoint(x: p.x * step, y: p.y * step)
@@ -199,15 +254,16 @@ struct ModeA_BadSwiftUI: View {
                 let row = idx / 10
                 let x = CGFloat(col) * 118 + 90
                 let y = CGFloat(row) * 140 + 110
+                let kind = MoveKind(rawValue: idx % 5)!
                 TimelineView(.animation) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
-                    let pose = HardFallPose.evaluate(at: t, phase: Double(idx) * 0.17, side: side)
-                    BadCharacterCanvas(side: side)
+                    let pose = AnimPose.evaluate(kind: kind, at: t, phase: Double(idx) * 0.17, side: side)
+                    BadCharacterCanvas(parts: characterCatalog[idx], side: side)
                         .environment(\.writtenVal, t)
                         .environment(\.paintedVal, Double(pose.offsetY))
                         .scaleEffect(x: pose.scaleX, y: pose.scaleY)
                         .rotationEffect(.degrees(pose.degrees))
-                        .offset(x: 0, y: pose.offsetY)
+                        .offset(x: pose.offsetX, y: pose.offsetY)
                         .opacity(pose.opacity)
                         .overlay {
                             ForEach(0..<4, id: \.self) { d in
@@ -227,16 +283,19 @@ struct ModeA_BadSwiftUI: View {
     }
 }
 
-// MARK: - Mode B1: Guide-Optimized Pure SwiftUI (Single TimelineView + Single Canvas + Cached Texture + 200 Dust)
+// MARK: - Mode B1: Optimized SwiftUI (1x Timeline + 1x Canvas + 50 UNIQUE Cached Textures + 5 Mixed Moves + 200 Dust)
 
 struct ModeB1_SingleCanvasSwiftUI: View {
     let count = 50
     let side: CGFloat = 90
-    let sprite: Image
+    let sprites: [Image]
 
     init() {
-        let cg = renderCharacterCGImage(side: 90, scale: 2.0)
-        self.sprite = Image(decorative: cg, scale: 2.0)
+        // 50 distinct pre-rendered CGImages (one unique bitmap per character)
+        self.sprites = characterCatalog.map { parts in
+            let cg = renderCharacterCGImage(parts: parts, side: 90, scale: 2.0)
+            return Image(decorative: cg, scale: 2.0)
+        }
     }
 
     var body: some View {
@@ -244,18 +303,19 @@ struct ModeB1_SingleCanvasSwiftUI: View {
             let _ = { BenchCounters.bodyRuns += 1 }()
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas(rendersAsynchronously: true) { context, _ in
-                let resolved = context.resolve(sprite)
                 let rect = CGRect(x: -side / 2, y: -side / 2, width: side, height: side)
                 for idx in 0..<count {
                     let col = idx % 10
                     let row = idx / 10
                     let cx = CGFloat(col) * 118 + 90
                     let cy = CGFloat(row) * 140 + 110
-                    let pose = HardFallPose.evaluate(at: t, phase: Double(idx) * 0.17, side: side)
+                    let kind = MoveKind(rawValue: idx % 5)!
+                    let pose = AnimPose.evaluate(kind: kind, at: t, phase: Double(idx) * 0.17, side: side)
+                    let resolved = context.resolve(sprites[idx])
 
                     context.drawLayer { layerCtx in
                         layerCtx.opacity = pose.opacity
-                        layerCtx.translateBy(x: cx, y: cy + pose.offsetY)
+                        layerCtx.translateBy(x: cx + pose.offsetX, y: cy + pose.offsetY)
                         layerCtx.rotate(by: .degrees(pose.degrees))
                         layerCtx.scaleBy(x: pose.scaleX, y: pose.scaleY)
                         layerCtx.draw(resolved, in: rect)
@@ -280,16 +340,17 @@ struct ModeB1_SingleCanvasSwiftUI: View {
     }
 }
 
-// MARK: - Mode B2: Guide-Optimized Pure SwiftUI (Native KeyframeAnimator Hard Fall + Cached Image + 200 Dust, ZERO TimelineView)
+// MARK: - Mode B2: Optimized SwiftUI (50x KeyframeAnimator + 50 UNIQUE Cached Textures + 5 Mixed Moves + 200 Dust)
 
-struct KeyframeHardFallFox: View {
+struct KeyframeMixedCharacter: View {
     let sprite: Image
     let side: CGFloat
+    let kind: MoveKind
     let phaseDelay: Double
     @State private var started = false
 
     var body: some View {
-        KeyframeAnimator(initialValue: HardFallPose(), repeating: started) { v in
+        KeyframeAnimator(initialValue: AnimPose(), repeating: started) { v in
             let _ = { BenchCounters.bodyRuns += 1 }()
             ZStack {
                 sprite
@@ -297,10 +358,9 @@ struct KeyframeHardFallFox: View {
                     .frame(width: side, height: side)
                     .scaleEffect(x: v.scaleX, y: v.scaleY)
                     .rotationEffect(.degrees(v.degrees))
-                    .offset(y: v.offsetY)
+                    .offset(x: v.offsetX, y: v.offsetY)
                     .opacity(v.opacity)
 
-                // 4 impact dust circles driven by same KeyframeAnimator tracks (200 total)
                 Group {
                     Circle().fill(Color.gray.opacity(v.dustAlpha)).frame(width: 6, height: 6).offset(x: -(10 + v.dustSpread), y: side * 0.45)
                     Circle().fill(Color.gray.opacity(v.dustAlpha)).frame(width: 6, height: 6).offset(x: -(10 + v.dustSpread * 0.55), y: side * 0.45)
@@ -309,32 +369,85 @@ struct KeyframeHardFallFox: View {
                 }
             }
         } keyframes: { _ in
-            // 0.9s quadratic drop -> 2.1s damped elastic hops (total 3.0s)
-            KeyframeTrack(\.offsetY) {
-                CubicKeyframe(0.0, duration: 0.9)
-                SpringKeyframe(-19.2, duration: 0.35, spring: .smooth)
-                CubicKeyframe(0.0, duration: 0.35)
-                SpringKeyframe(-8.6, duration: 0.30, spring: .smooth)
-                CubicKeyframe(0.0, duration: 0.30)
-                SpringKeyframe(-3.2, duration: 0.25, spring: .smooth)
-                CubicKeyframe(0.0, duration: 0.55)
+            KeyframeTrack(\.offsetX) {
+                switch kind {
+                case .pendulumSwing:
+                    CubicKeyframe(24.0, duration: 0.75)
+                    CubicKeyframe(-24.0, duration: 1.5)
+                    CubicKeyframe(0.0, duration: 0.75)
+                case .shakeDrop:
+                    LinearKeyframe(8.0, duration: 0.15)
+                    LinearKeyframe(-8.0, duration: 0.15)
+                    LinearKeyframe(8.0, duration: 0.15)
+                    LinearKeyframe(0.0, duration: 0.15)
+                    LinearKeyframe(0.0, duration: 2.4)
+                default:
+                    LinearKeyframe(0.0, duration: 3.0)
+                }
             }
-            // Impact squash (+55% X / -55% Y) at t = 0.9s then damped ring back to 1.0
+            KeyframeTrack(\.offsetY) {
+                switch kind {
+                case .hardFall, .shakeDrop:
+                    CubicKeyframe(0.0, duration: 0.9)
+                    SpringKeyframe(-19.2, duration: 0.35, spring: .smooth)
+                    CubicKeyframe(0.0, duration: 0.35)
+                    SpringKeyframe(-8.6, duration: 0.30, spring: .smooth)
+                    CubicKeyframe(0.0, duration: 1.10)
+                case .spinBounce, .pulseHop:
+                    CubicKeyframe(-26.0, duration: 0.75)
+                    CubicKeyframe(0.0, duration: 0.75)
+                    CubicKeyframe(-26.0, duration: 0.75)
+                    CubicKeyframe(0.0, duration: 0.75)
+                case .pendulumSwing:
+                    CubicKeyframe(-10.0, duration: 0.75)
+                    CubicKeyframe(0.0, duration: 0.75)
+                    CubicKeyframe(-10.0, duration: 0.75)
+                    CubicKeyframe(0.0, duration: 0.75)
+                }
+            }
             KeyframeTrack(\.scaleX) {
-                LinearKeyframe(0.94, duration: 0.88)
-                SpringKeyframe(1.55, duration: 0.14, spring: .bouncy)
-                SpringKeyframe(1.0, duration: 1.98, spring: .bouncy(duration: 0.6, extraBounce: 0.3))
+                switch kind {
+                case .hardFall, .shakeDrop:
+                    LinearKeyframe(0.94, duration: 0.88)
+                    SpringKeyframe(1.55, duration: 0.14, spring: .bouncy)
+                    SpringKeyframe(1.0, duration: 1.98, spring: .bouncy(duration: 0.6, extraBounce: 0.3))
+                case .pulseHop:
+                    CubicKeyframe(1.25, duration: 0.75)
+                    CubicKeyframe(0.82, duration: 0.75)
+                    CubicKeyframe(1.25, duration: 0.75)
+                    CubicKeyframe(1.0, duration: 0.75)
+                default:
+                    LinearKeyframe(1.0, duration: 3.0)
+                }
             }
             KeyframeTrack(\.scaleY) {
-                LinearKeyframe(1.08, duration: 0.88)
-                SpringKeyframe(0.45, duration: 0.14, spring: .bouncy)
-                SpringKeyframe(1.0, duration: 1.98, spring: .bouncy(duration: 0.6, extraBounce: 0.3))
+                switch kind {
+                case .hardFall, .shakeDrop:
+                    LinearKeyframe(1.08, duration: 0.88)
+                    SpringKeyframe(0.45, duration: 0.14, spring: .bouncy)
+                    SpringKeyframe(1.0, duration: 1.98, spring: .bouncy(duration: 0.6, extraBounce: 0.3))
+                case .pulseHop:
+                    CubicKeyframe(1.25, duration: 0.75)
+                    CubicKeyframe(0.82, duration: 0.75)
+                    CubicKeyframe(1.25, duration: 0.75)
+                    CubicKeyframe(1.0, duration: 0.75)
+                default:
+                    LinearKeyframe(1.0, duration: 3.0)
+                }
             }
             KeyframeTrack(\.degrees) {
-                LinearKeyframe(0.0, duration: 0.9)
-                SpringKeyframe(10.0, duration: 0.35, spring: .bouncy)
-                SpringKeyframe(-6.0, duration: 0.45, spring: .bouncy)
-                SpringKeyframe(0.0, duration: 1.30, spring: .smooth)
+                switch kind {
+                case .spinBounce:
+                    LinearKeyframe(360.0, duration: 3.0)
+                case .pendulumSwing:
+                    CubicKeyframe(28.0, duration: 0.75)
+                    CubicKeyframe(-28.0, duration: 1.5)
+                    CubicKeyframe(0.0, duration: 0.75)
+                default:
+                    LinearKeyframe(0.0, duration: 0.9)
+                    SpringKeyframe(10.0, duration: 0.35, spring: .bouncy)
+                    SpringKeyframe(0.0, duration: 1.75, spring: .smooth)
+                }
             }
             KeyframeTrack(\.dustSpread) {
                 LinearKeyframe(0.0, duration: 0.9)
@@ -359,11 +472,13 @@ struct KeyframeHardFallFox: View {
 struct ModeB2_KeyframeSwiftUI: View {
     let count = 50
     let side: CGFloat = 90
-    let sprite: Image
+    let sprites: [Image]
 
     init() {
-        let cg = renderCharacterCGImage(side: 90, scale: 2.0)
-        self.sprite = Image(decorative: cg, scale: 2.0)
+        self.sprites = characterCatalog.map { parts in
+            let cg = renderCharacterCGImage(parts: parts, side: 90, scale: 2.0)
+            return Image(decorative: cg, scale: 2.0)
+        }
     }
 
     var body: some View {
@@ -374,7 +489,8 @@ struct ModeB2_KeyframeSwiftUI: View {
                 let row = idx / 10
                 let x = CGFloat(col) * 118 + 90
                 let y = CGFloat(row) * 140 + 110
-                KeyframeHardFallFox(sprite: sprite, side: side, phaseDelay: Double(idx % 10) * 0.04)
+                let kind = MoveKind(rawValue: idx % 5)!
+                KeyframeMixedCharacter(sprite: sprites[idx], side: side, kind: kind, phaseDelay: Double(idx % 10) * 0.04)
                     .position(x: x, y: y)
             }
         }
@@ -382,7 +498,7 @@ struct ModeB2_KeyframeSwiftUI: View {
     }
 }
 
-// MARK: - Mode C: Core Animation Baseline (50x CALayer Hard Fall CAAnimationGroup + CASpringAnimation + 200 Dust Layers)
+// MARK: - Mode C: Core Animation Baseline (50 UNIQUE CALayer Textures + 5 Mixed CAAnimationGroups + 200 Dust Layers)
 
 final class CoreAnimationStageView: NSView {
     override init(frame: NSRect) {
@@ -395,7 +511,6 @@ final class CoreAnimationStageView: NSView {
 
     private func setupLayers() {
         guard let root = layer else { return }
-        let cg = renderCharacterCGImage(side: 90, scale: 2.0)
         let cycle: CFTimeInterval = 3.0
 
         for idx in 0..<50 {
@@ -404,7 +519,10 @@ final class CoreAnimationStageView: NSView {
             let x = CGFloat(col) * 118 + 90
             let y = 800 - (CGFloat(row) * 140 + 110)
             let timeOffset = CFTimeInterval(idx % 10) * 0.17
+            let kind = MoveKind(rawValue: idx % 5)!
 
+            // 50 unique pre-rendered CGImages (one per character)
+            let cg = renderCharacterCGImage(parts: characterCatalog[idx], side: 90, scale: 2.0)
             let l = CALayer()
             l.bounds = CGRect(x: 0, y: 0, width: 90, height: 90)
             l.position = CGPoint(x: x, y: y)
@@ -412,58 +530,46 @@ final class CoreAnimationStageView: NSView {
             l.contentsScale = 2.0
             root.addSublayer(l)
 
-            // 0.9s cubic drop + damped hops (matches Typetoon Hard Fall)
-            let drop = CABasicAnimation(keyPath: "transform.translation.y")
-            drop.fromValue = 42.75
-            drop.toValue = 0.0
-            drop.beginTime = 0.0
-            drop.duration = 0.9
-            drop.timingFunction = CAMediaTimingFunction(controlPoints: 1/3, 0, 2/3, 1/3)
-
-            let hop1 = CASpringAnimation(keyPath: "transform.translation.y")
-            hop1.fromValue = 19.2
-            hop1.toValue = 0.0
-            hop1.mass = 1.0
-            hop1.stiffness = 140.0
-            hop1.damping = 10.0
-            hop1.beginTime = 0.9
-            hop1.duration = 2.1
-
-            let squashX = CASpringAnimation(keyPath: "transform.scale.x")
-            squashX.fromValue = 1.55
-            squashX.toValue = 1.0
-            squashX.mass = 1.0
-            squashX.stiffness = 220.0
-            squashX.damping = 12.0
-            squashX.beginTime = 0.9
-            squashX.duration = 2.1
-
-            let squashY = CASpringAnimation(keyPath: "transform.scale.y")
-            squashY.fromValue = 0.45
-            squashY.toValue = 1.0
-            squashY.mass = 1.0
-            squashY.stiffness = 220.0
-            squashY.damping = 12.0
-            squashY.beginTime = 0.9
-            squashY.duration = 2.1
-
-            let rot = CASpringAnimation(keyPath: "transform.rotation.z")
-            rot.fromValue = 10.0 * .pi / 180.0
-            rot.toValue = 0.0
-            rot.mass = 1.0
-            rot.stiffness = 120.0
-            rot.damping = 9.0
-            rot.beginTime = 0.9
-            rot.duration = 2.1
+            var anims: [CAAnimation] = []
+            switch kind {
+            case .hardFall, .shakeDrop:
+                let drop = CABasicAnimation(keyPath: "transform.translation.y")
+                drop.fromValue = 42.75; drop.toValue = 0.0; drop.beginTime = 0.0; drop.duration = 0.9
+                drop.timingFunction = CAMediaTimingFunction(controlPoints: 1/3, 0, 2/3, 1/3)
+                let hop = CASpringAnimation(keyPath: "transform.translation.y")
+                hop.fromValue = 19.2; hop.toValue = 0.0; hop.mass = 1; hop.stiffness = 140; hop.damping = 10; hop.beginTime = 0.9; hop.duration = 2.1
+                let sx = CASpringAnimation(keyPath: "transform.scale.x")
+                sx.fromValue = 1.55; sx.toValue = 1.0; sx.mass = 1; sx.stiffness = 220; sx.damping = 12; sx.beginTime = 0.9; sx.duration = 2.1
+                let sy = CASpringAnimation(keyPath: "transform.scale.y")
+                sy.fromValue = 0.45; sy.toValue = 1.0; sy.mass = 1; sy.stiffness = 220; sy.damping = 12; sy.beginTime = 0.9; sy.duration = 2.1
+                anims = [drop, hop, sx, sy]
+            case .spinBounce:
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0; spin.toValue = 2.0 * Double.pi; spin.duration = cycle
+                let bounce = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                bounce.values = [0, 26, 0, 26, 0]; bounce.duration = cycle
+                anims = [spin, bounce]
+            case .pulseHop:
+                let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+                pulse.values = [1.0, 1.25, 0.82, 1.25, 1.0]; pulse.duration = cycle
+                let hop = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                hop.values = [0, 22, 0, 22, 0]; hop.duration = cycle
+                anims = [pulse, hop]
+            case .pendulumSwing:
+                let swingX = CAKeyframeAnimation(keyPath: "transform.translation.x")
+                swingX.values = [0, 24, 0, -24, 0]; swingX.duration = cycle
+                let rot = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+                rot.values = [0, 0.49, 0, -0.49, 0]; rot.duration = cycle
+                anims = [swingX, rot]
+            }
 
             let group = CAAnimationGroup()
-            group.animations = [drop, hop1, squashX, squashY, rot]
+            group.animations = anims
             group.duration = cycle
             group.repeatCount = .infinity
             group.timeOffset = timeOffset
-            l.add(group, forKey: "hardFall")
+            l.add(group, forKey: "move")
 
-            // 4 dust CALayers per character (200 total)
             for d in 0..<4 {
                 let dir: CGFloat = d < 2 ? -1 : 1
                 let mag: CGFloat = (d == 0 || d == 3) ? 1.0 : 0.55
@@ -476,15 +582,9 @@ final class CoreAnimationStageView: NSView {
                 root.addSublayer(dust)
 
                 let spread = CABasicAnimation(keyPath: "transform.translation.x")
-                spread.fromValue = 0
-                spread.toValue = dir * 26.0 * mag
-                spread.beginTime = 0.9
-                spread.duration = 0.75
-
+                spread.fromValue = 0; spread.toValue = dir * 26.0 * mag; spread.beginTime = 0.9; spread.duration = 0.75
                 let fade = CAKeyframeAnimation(keyPath: "opacity")
-                fade.values = [0.0, 0.0, 0.55, 0.0, 0.0]
-                fade.keyTimes = [0.0, 0.295, 0.30, 0.55, 1.0]
-                fade.duration = cycle
+                fade.values = [0.0, 0.0, 0.55, 0.0, 0.0]; fade.keyTimes = [0.0, 0.295, 0.30, 0.55, 1.0]; fade.duration = cycle
 
                 let dGroup = CAAnimationGroup()
                 dGroup.animations = [spread, fade]
@@ -512,7 +612,7 @@ final class BenchRunner: NSObject {
             backing: .buffered,
             defer: false
         )
-        window.title = "Typetoon Hard Fall 50-Character + 200-Dust Benchmark"
+        window.title = "50 Unique Characters + 5 Mixed Movements + 200 Dust Benchmark"
         super.init()
     }
 
@@ -525,15 +625,15 @@ final class BenchRunner: NSObject {
         NSApp.activate(ignoringOtherApps: true)
 
         let cases: [(String, () -> NSView)] = [
-            ("A_Bad_SwiftUI (50x Timeline + Env + 18-poly Canvas + 200 Dust)", { NSHostingView(rootView: ModeA_BadSwiftUI()) }),
-            ("B1_Opt_SwiftUI (1x Timeline + 1x Canvas + Texture + 200 Dust)", { NSHostingView(rootView: ModeB1_SingleCanvasSwiftUI()) }),
-            ("B2_Opt_SwiftUI (50x KeyframeAnimator + Texture + 200 Dust)", { NSHostingView(rootView: ModeB2_KeyframeSwiftUI()) }),
-            ("C_CoreAnimation (50x CAAnimationGroup + 200 Dust Layers)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800)) }),
+            ("A_Bad_SwiftUI (50 Unique, 5 Moves, 50x Timeline + Env + Canvas)", { NSHostingView(rootView: ModeA_BadSwiftUI()) }),
+            ("B1_Opt_SwiftUI (50 Unique Bitmaps, 5 Moves, 1x Batched Canvas)", { NSHostingView(rootView: ModeB1_SingleCanvasSwiftUI()) }),
+            ("B2_Opt_SwiftUI (50 Unique Bitmaps, 5 Moves, 50x KeyframeAnim)", { NSHostingView(rootView: ModeB2_KeyframeSwiftUI()) }),
+            ("C_CoreAnimation (50 Unique Bitmaps, 5 Mixed CAAnimationGroups)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800)) }),
         ]
 
         func runNext(_ idx: Int) {
             guard idx < cases.count else {
-                print("\n=== BENCHMARK SUMMARY (macOS Release -O, 1280x800, 50 Hard-Fall 18-Poly Characters + 200 Dust) ===")
+                print("\n=== BENCHMARK SUMMARY (macOS Release -O, 1280x800, 50 Unique 18-Poly Characters + 5 Mixed Moves + 200 Dust) ===")
                 for r in results { print(r) }
                 fflush(stdout)
                 exit(0)

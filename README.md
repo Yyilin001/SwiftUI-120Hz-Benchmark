@@ -5,9 +5,9 @@
 A standalone, zero-dependency, one-command reproducible macOS Release (`-O`) benchmark inspired by Mihaela Mihaljevic's post [*Why I Am Moving Typetoon from SwiftUI to Core Animation*](https://aleahim.com/blog/typetoon-on-real-hardware-120hz-and-5k/).
 
 Because the original article only included abridged code excerpts from a closed-source app, this repository implements a **faithful 1:1 reproduction of the 3-second "Hard Fall" scene** across all four modes:
-- **50 animated 18-polygon characters** (each polygon with linear gradients + drop shadow)
-- **Faithful 3.0s multi-stage "Hard Fall" physics**: 0.9s quadratic drop (`0.475 × side`) → impact squash/stretch (`+55% X / -55% Y`) → 2.1s damped elastic hops (`0.45` rebound) + rotation wobble
-- **200 animated impact dust particles** (4 per character, bursting outward & fading on every impact)
+- **50 distinct animated 18-polygon characters** (each with its own unique silhouette, palette, and pre-rendered bitmap texture — not 1 shared bitmap)
+- **5 mixed movement types** distributed across the 50 characters (`Hard Fall` 0.9s drop + squash + damped hops, `Spin Bounce`, `Pulse Hop`, `Pendulum Swing`, `Shake Drop`)
+- **200 animated impact dust particles** (4 per character, bursting outward & fading)
 
 > **Question**: When designed according to SwiftUI's actual runtime & rendering rules, what performance can pure SwiftUI achieve on this exact 120 Hz multi-stage physics + particle workload — and where does the real architectural ceiling with Core Animation sit?
 
@@ -17,12 +17,12 @@ Because the original article only included abridged code excerpts from a closed-
 
 All four modes run in the same **1280×800** window, measured over a **2.5-second window** after a 0.8s warm-up using the exact same telemetry APIs (`CADisplayLink` frame gaps, `getrusage(RUSAGE_SELF)` process CPU%, `TASK_VM_INFO phys_footprint` physical memory, plus an exact SwiftUI `body` evaluation counter):
 
-| Mode | Implementation (all running Hard Fall + 200 dust) | Measured FPS | Max Frame Gap | Process CPU | Physical Memory (`phys_footprint`) | `body` Runs (2.5s) |
+| Mode | Implementation (50 unique characters + 5 mixed moves + 200 dust) | Measured FPS | Max Frame Gap | Process CPU | Physical Memory (`phys_footprint`) | `body` Runs (2.5s) |
 | --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **A · Anti-pattern SwiftUI** | 50× `TimelineView` + per-frame `.environment` writes + 18-poly `Canvas` redrawn every frame + `.overlay { ForEach }` 200 dust | **34.9 fps** | **87.9 ms** (severe jank) | **100.3%** (core pegged) | **276.0 MB** | **12,400** |
-| **B1 · Optimized SwiftUI ①** | 1× `TimelineView` + 1× batched `Canvas` + pre-rendered texture + 200 dust drawn in same `Canvas` | **120.0 fps** | **8.3 ms** (0 missed) | **9.8%** (-90% CPU) | 289.3 MB\* | **300** (1 / frame) |
-| **B2 · Optimized SwiftUI ②** | 50× native `KeyframeAnimator` (`CubicKeyframe` + `SpringKeyframe`) + pre-rendered `Image` + 200 dust | **120.0 fps** | **8.3 ms** (0 missed) | **18.0%** (-82% CPU) | **59.9 MB** (-78% RAM) | **15,750** |
-| **C · Core Animation Baseline** | 50× `CALayer` (`CAAnimationGroup` + `CASpringAnimation`) + 200 dust `CALayer`s pushed to Render Server | **120.0 fps** | **8.3 ms** (0 missed) | **0.8%** | **45.5 MB** | **0** |
+| **A · Anti-pattern SwiftUI** | 50× `TimelineView` + per-frame `.environment` writes + 18-poly `Canvas` redrawn every frame + `.overlay { ForEach }` 200 dust | **41.3 fps** | **42.2 ms** (severe jank) | **103.4%** (core pegged) | **269.5 MB** | **12,300** |
+| **B1 · Optimized SwiftUI ①** | 1× `TimelineView` + 1× batched `Canvas` + **50 unique bitmaps** + 200 dust drawn in same `Canvas` | **120.0 fps** | **8.3 ms** (0 missed) | **14.8%** (-86% CPU) | 289.6 MB\* | **301** (1 / frame) |
+| **B2 · Optimized SwiftUI ②** | 50× native `KeyframeAnimator` (5 mixed moves) + **50 unique bitmaps** + 200 dust | **120.0 fps** | **8.3 ms** (0 missed) | **25.2%** (-76% CPU) | **59.7 MB** (-78% RAM) | **15,700** |
+| **C · Core Animation Baseline** | 50× `CALayer` (**50 unique bitmaps**, 5 mixed `CAAnimationGroup`s) + 200 dust `CALayer`s | **120.0 fps** | **8.3 ms** (0 missed) | **1.2%** | **54.4 MB** | **0** |
 
 *\*Note: B1 runs right after A and allocates a full-window 1280×800 @2x asynchronous Metal backing store via `Canvas(rendersAsynchronously: true)`; switching to B2 drops physical memory to **59.9 MB**.*
 
