@@ -19,10 +19,11 @@ All four modes run in the same **1280×800** window, measured over a **2.5-secon
 
 | Mode | Implementation (50 unique characters + 5 mixed moves + 200 dust) | Measured FPS | Max Frame Gap | Process CPU | Physical Memory (`phys_footprint`) | `body` Runs (2.5s) |
 | --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **A · Anti-pattern SwiftUI** | 50× `TimelineView` + per-frame `.environment` writes + 18-poly `Canvas` redrawn every frame + `.overlay { ForEach }` 200 dust | **41.3 fps** | **42.2 ms** (severe jank) | **103.4%** (core pegged) | **269.5 MB** | **12,300** |
-| **B1 · Optimized SwiftUI ①** | 1× `TimelineView` + 1× batched `Canvas` + **50 unique bitmaps** + 200 dust drawn in same `Canvas` | **120.0 fps** | **8.3 ms** (0 missed) | **14.8%** (-86% CPU) | 289.6 MB\* | **301** (1 / frame) |
-| **B2 · Optimized SwiftUI ②** | 50× native `KeyframeAnimator` (5 mixed moves) + **50 unique bitmaps** + 200 dust | **120.0 fps** | **8.3 ms** (0 missed) | **25.2%** (-76% CPU) | **59.7 MB** (-78% RAM) | **15,700** |
-| **C · Core Animation Baseline** | 50× `CALayer` (**50 unique bitmaps**, 5 mixed `CAAnimationGroup`s) + 200 dust `CALayer`s | **120.0 fps** | **8.3 ms** (0 missed) | **1.2%** | **54.4 MB** | **0** |
+| **A · Anti-pattern SwiftUI** | 50× `TimelineView` + per-frame `.environment` writes + 18-poly `Canvas` redrawn every frame + `.overlay { ForEach }` 200 dust | **39.7 fps** | **42.3 ms** (severe jank) | **102.9%** (core pegged) | **273.0 MB** | **12,400** |
+| **B1 · Optimized SwiftUI (Batched Bitmap)** | 1× `TimelineView` + 1× batched `Canvas` + **50 unique bitmaps** + 200 dust drawn in same `Canvas` | **120.0 fps** | **8.3 ms** (0 missed) | **13.8%** (-87% CPU) | 278.2 MB\* | **301** (1 / frame) |
+| **B2 · Optimized SwiftUI (100% Pure Vector)** | 50× static `Equatable` 18-poly vector `Canvas` (**0 bitmaps!**) + 50× `KeyframeAnimator` (5 mixed moves) + 200 dust | **120.0 fps** | **8.3 ms** (0 missed) | **20.7%** (-80% CPU) | **50.9 MB** (-81% RAM) | **15,750** |
+| **C1 · Core Animation (Bitmap)** | 50× `CALayer` (**50 unique bitmaps**, 5 mixed `CAAnimationGroup`s) + 200 dust `CALayer`s | **120.0 fps** | **8.3 ms** (0 missed) | **1.0%** | **63.8 MB** | **0** |
+| **C2 · Core Animation (100% Pure Vector)** | **2,700 vector layers** (`CALayer(shadowPath)` + `CAGradientLayer` + `CAShapeLayer.mask`) + 5 mixed `CAAnimationGroup`s + 200 dust | **119.2 fps** | 20.8 ms | **1.0%** | **36.6 MB** | **0** |
 
 *\*Note: B1 runs right after A and allocates a full-window 1280×800 @2x asynchronous Metal backing store via `Canvas(rendersAsynchronously: true)`; switching to B2 drops physical memory to **59.9 MB**.*
 

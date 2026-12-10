@@ -340,10 +340,42 @@ struct ModeB1_SingleCanvasSwiftUI: View {
     }
 }
 
-// MARK: - Mode B2: Optimized SwiftUI (50x KeyframeAnimator + 50 UNIQUE Cached Textures + 5 Mixed Moves + 200 Dust)
+// MARK: - Mode B2: Optimized SwiftUI (100% Pure Vector Equatable Canvas + 50x KeyframeAnimator + 5 Mixed Moves + 200 Dust, ZERO Bitmaps!)
+
+struct PureVectorCharacterView: View, Equatable {
+    let charIdx: Int
+    let side: CGFloat
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.charIdx == rhs.charIdx && lhs.side == rhs.side }
+
+    var body: some View {
+        let parts = characterCatalog[charIdx]
+        Canvas { context, size in
+            let step = min(size.width, size.height) / 100.0
+            context.addFilter(.shadow(color: .black.opacity(0.25), radius: 2, y: 2))
+            for part in parts {
+                var path = Path()
+                for (idx, p) in part.points.enumerated() {
+                    let pt = CGPoint(x: p.x * step, y: p.y * step)
+                    if idx == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                path.closeSubpath()
+                let box = path.boundingRect
+                context.fill(
+                    path,
+                    with: .linearGradient(
+                        Gradient(colors: [Color(nsColor: part.colorTop), Color(nsColor: part.colorBottom)]),
+                        startPoint: CGPoint(x: box.minX, y: box.minY),
+                        endPoint: CGPoint(x: box.maxX, y: box.maxY)
+                    )
+                )
+            }
+        }
+        .frame(width: side, height: side)
+    }
+}
 
 struct KeyframeMixedCharacter: View {
-    let sprite: Image
+    let charIdx: Int
     let side: CGFloat
     let kind: MoveKind
     let phaseDelay: Double
@@ -353,9 +385,8 @@ struct KeyframeMixedCharacter: View {
         KeyframeAnimator(initialValue: AnimPose(), repeating: started) { v in
             let _ = { BenchCounters.bodyRuns += 1 }()
             ZStack {
-                sprite
-                    .resizable()
-                    .frame(width: side, height: side)
+                PureVectorCharacterView(charIdx: charIdx, side: side)
+                    .equatable()
                     .scaleEffect(x: v.scaleX, y: v.scaleY)
                     .rotationEffect(.degrees(v.degrees))
                     .offset(x: v.offsetX, y: v.offsetY)
@@ -469,17 +500,9 @@ struct KeyframeMixedCharacter: View {
     }
 }
 
-struct ModeB2_KeyframeSwiftUI: View {
+struct ModeB2_KeyframePureVectorSwiftUI: View {
     let count = 50
     let side: CGFloat = 90
-    let sprites: [Image]
-
-    init() {
-        self.sprites = characterCatalog.map { parts in
-            let cg = renderCharacterCGImage(parts: parts, side: 90, scale: 2.0)
-            return Image(decorative: cg, scale: 2.0)
-        }
-    }
 
     var body: some View {
         ZStack {
@@ -490,7 +513,7 @@ struct ModeB2_KeyframeSwiftUI: View {
                 let x = CGFloat(col) * 118 + 90
                 let y = CGFloat(row) * 140 + 110
                 let kind = MoveKind(rawValue: idx % 5)!
-                KeyframeMixedCharacter(sprite: sprites[idx], side: side, kind: kind, phaseDelay: Double(idx % 10) * 0.04)
+                KeyframeMixedCharacter(charIdx: idx, side: side, kind: kind, phaseDelay: Double(idx % 10) * 0.04)
                     .position(x: x, y: y)
             }
         }
@@ -498,10 +521,12 @@ struct ModeB2_KeyframeSwiftUI: View {
     }
 }
 
-// MARK: - Mode C: Core Animation Baseline (50 UNIQUE CALayer Textures + 5 Mixed CAAnimationGroups + 200 Dust Layers)
+// MARK: - Mode C1/C2: Core Animation Baseline (Bitmap vs Exact Typetoon 2,700 Pure-Vector Layers + 5 Mixed Moves + 200 Dust)
 
 final class CoreAnimationStageView: NSView {
-    override init(frame: NSRect) {
+    let usePureVectorLayers: Bool
+    init(frame: NSRect, usePureVectorLayers: Bool) {
+        self.usePureVectorLayers = usePureVectorLayers
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -512,6 +537,8 @@ final class CoreAnimationStageView: NSView {
     private func setupLayers() {
         guard let root = layer else { return }
         let cycle: CFTimeInterval = 3.0
+        let side: CGFloat = 90
+        let step = side / 100.0
 
         for idx in 0..<50 {
             let col = idx % 10
@@ -521,13 +548,52 @@ final class CoreAnimationStageView: NSView {
             let timeOffset = CFTimeInterval(idx % 10) * 0.17
             let kind = MoveKind(rawValue: idx % 5)!
 
-            // 50 unique pre-rendered CGImages (one per character)
-            let cg = renderCharacterCGImage(parts: characterCatalog[idx], side: 90, scale: 2.0)
             let l = CALayer()
-            l.bounds = CGRect(x: 0, y: 0, width: 90, height: 90)
+            l.bounds = CGRect(x: 0, y: 0, width: side, height: side)
             l.position = CGPoint(x: x, y: y)
-            l.contents = cg
-            l.contentsScale = 2.0
+            if usePureVectorLayers {
+                // Exact Typetoon vector layer tree: CALayer(shadowPath) + CAGradientLayer + CAShapeLayer mask
+                for part in characterCatalog[idx] {
+                    let path = CGMutablePath()
+                    for (k, p) in part.points.enumerated() {
+                        let pt = CGPoint(x: p.x * step, y: p.y * step)
+                        if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                    }
+                    path.closeSubpath()
+                    let box = path.boundingBoxOfPath
+                    guard !box.isNull else { continue }
+
+                    let partLayer = CALayer()
+                    partLayer.frame = CGRect(x: 0, y: 0, width: side, height: side)
+                    partLayer.shadowPath = path
+                    partLayer.shadowColor = NSColor.black.withAlphaComponent(0.25).cgColor
+                    partLayer.shadowOpacity = 1
+                    partLayer.shadowRadius = 2
+                    partLayer.shadowOffset = CGSize(width: 0, height: -2)
+
+                    let across = max(box.width, box.height)
+                    let grad = CAGradientLayer()
+                    grad.frame = CGRect(x: box.midX - across / 2, y: box.midY - across / 2, width: across, height: across)
+                    grad.colors = [part.colorTop.cgColor, part.colorBottom.cgColor]
+                    grad.startPoint = CGPoint(x: 0, y: 0)
+                    grad.endPoint = CGPoint(x: 1, y: 1)
+
+                    let mask = CAShapeLayer()
+                    mask.frame = grad.bounds
+                    var shift = CGAffineTransform(translationX: -grad.frame.minX, y: -grad.frame.minY)
+                    mask.path = path.copy(using: &shift)
+                    mask.fillColor = CGColor(gray: 0, alpha: 1)
+                    grad.mask = mask
+
+                    partLayer.sublayers = [grad]
+                    l.addSublayer(partLayer)
+                }
+            } else {
+                // 50 unique pre-rendered CGImages
+                let cg = renderCharacterCGImage(parts: characterCatalog[idx], side: side, scale: 2.0)
+                l.contents = cg
+                l.contentsScale = 2.0
+            }
             root.addSublayer(l)
 
             var anims: [CAAnimation] = []
@@ -627,8 +693,9 @@ final class BenchRunner: NSObject {
         let cases: [(String, () -> NSView)] = [
             ("A_Bad_SwiftUI (50 Unique, 5 Moves, 50x Timeline + Env + Canvas)", { NSHostingView(rootView: ModeA_BadSwiftUI()) }),
             ("B1_Opt_SwiftUI (50 Unique Bitmaps, 5 Moves, 1x Batched Canvas)", { NSHostingView(rootView: ModeB1_SingleCanvasSwiftUI()) }),
-            ("B2_Opt_SwiftUI (50 Unique Bitmaps, 5 Moves, 50x KeyframeAnim)", { NSHostingView(rootView: ModeB2_KeyframeSwiftUI()) }),
-            ("C_CoreAnimation (50 Unique Bitmaps, 5 Mixed CAAnimationGroups)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800)) }),
+            ("B2_Opt_SwiftUI_PureVector (0 Bitmaps, 5 Moves, 50x Keyframe)", { NSHostingView(rootView: ModeB2_KeyframePureVectorSwiftUI()) }),
+            ("C1_CA_Bitmap (50 Unique Bitmaps, 5 Mixed CAAnimationGroups)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), usePureVectorLayers: false) }),
+            ("C2_CA_PureVector (2700 Layers, 5 Mixed CAAnimationGroups)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), usePureVectorLayers: true) }),
         ]
 
         func runNext(_ idx: Int) {

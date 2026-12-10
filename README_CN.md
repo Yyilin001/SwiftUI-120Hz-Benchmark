@@ -19,10 +19,11 @@
 
 | 方案 | 实现方式（50 个不同角色 + 5 种混合动作 + 200 尘土） | 实测帧率 | 最大帧间隔 | 进程 CPU | 物理内存 (`phys_footprint`) | 2.5s 内 `body` 次数 |
 | --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **A · 原文反模式 SwiftUI** | 50× 独立 `TimelineView` + 高频 `.environment` + 每帧重填 18 部件 `Canvas` + `.overlay { ForEach }` 200 尘土 | **41.3 fps** | **42.2 ms**（严重卡顿） | **103.4%**（单核打满） | **269.5 MB** | **12,300 次** |
-| **B1 · 指南优化 SwiftUI ①** | 1× `TimelineView` + 1× 合批 `Canvas` + **50 张独立位图** + 同画布绘制 200 尘土 | **120.0 fps** | **8.3 ms**（0 丢帧！） | **14.8%**（CPU 降 86%） | 289.6 MB\* | **301 次**（每帧仅 1 次） |
-| **B2 · 指南优化 SwiftUI ②** | 50× 原生 `KeyframeAnimator`（5 种混合动作）+ **50 张独立位图** + 200 尘土 | **120.0 fps** | **8.3 ms**（0 丢帧！） | **25.2%**（CPU 降 76%） | **59.7 MB**（内存降 78%） | **15,700 次** |
-| **C · Core Animation 基线** | 50× `CALayer`（**50 张独立位图**，5 种混合 `CAAnimationGroup`）+ 200 尘土 `CALayer` | **120.0 fps** | **8.3 ms**（0 丢帧！） | **1.2%** | **54.4 MB** | **0 次** |
+| **A · 原文反模式 SwiftUI** | 50× 独立 `TimelineView` + 高频 `.environment` + 每帧重填 18 部件 `Canvas` + `.overlay { ForEach }` 200 尘土 | **39.7 fps** | **42.3 ms**（严重卡顿） | **102.9%**（单核打满） | **273.0 MB** | **12,400 次** |
+| **B1 · 指南优化 SwiftUI（合批位图）** | 1× `TimelineView` + 1× 合批 `Canvas` + **50 张独立位图** + 同画布绘制 200 尘土 | **120.0 fps** | **8.3 ms**（0 丢帧！） | **13.8%**（CPU 降 87%） | 278.2 MB\* | **301 次**（每帧仅 1 次） |
+| **B2 · 指南优化 SwiftUI（100% 纯矢量）** | 50× 静态 `Equatable` 18 部件纯矢量 `Canvas`（**0 位图！**）+ 50× `KeyframeAnimator`（5 种混合动作）+ 200 尘土 | **120.0 fps** | **8.3 ms**（0 丢帧！） | **20.7%**（CPU 降 80%） | **50.9 MB**（内存降 81%） | **15,750 次** |
+| **C1 · Core Animation（位图）** | 50× `CALayer`（**50 张独立位图**，5 种混合 `CAAnimationGroup`）+ 200 尘土 `CALayer` | **120.0 fps** | **8.3 ms**（0 丢帧！） | **1.0%** | **63.8 MB** | **0 次** |
+| **C2 · Core Animation（100% 纯矢量）** | **2,700 个矢量图层**（`CALayer(shadowPath)` + `CAGradientLayer` + `CAShapeLayer.mask`）+ 5 种混合 `CAAnimationGroup` + 200 尘土 | **119.2 fps** | 20.8 ms | **1.0%** | **36.6 MB** | **0 次** |
 
 *\*注：B1 紧跟 A 运行，且 `Canvas(rendersAsynchronously: true)` 会为整张 1280×800@2x 画布分配异步 Metal 离屏缓冲；切换到 B2 后物理内存立刻回落到 **59.9 MB**。*
 
