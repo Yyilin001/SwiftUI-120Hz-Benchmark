@@ -50,7 +50,6 @@ let foxParts: [VectorPart] = (0..<18).map { i in
     )
 }
 
-// Pre-rendered character CGImage (used by Optimized SwiftUI B1 & B2)
 func renderCharacterCGImage(side: CGFloat, scale: CGFloat) -> CGImage {
     let w = Int(side * scale)
     let h = Int(side * scale)
@@ -84,40 +83,63 @@ func renderCharacterCGImage(side: CGFloat, scale: CGFloat) -> CGImage {
     return ctx.makeImage()!
 }
 
-// Pose math identical across all modes
-struct Pose {
-    let offsetY: CGFloat
-    let scaleX: CGFloat
-    let scaleY: CGFloat
-    let degrees: Double
-    let opacity: Double
-    let dustCount: Int
+// MARK: - Faithful 3-Second "Hard Fall" Physics (0.9s quadratic drop + impact squash +55%/-55% + 2.1s damped hops + dust)
 
-    static func evaluate(at t: Double, phase: Double) -> Pose {
+struct HardFallPose {
+    var offsetY: CGFloat = -42.75
+    var scaleX: CGFloat = 1.0
+    var scaleY: CGFloat = 1.0
+    var degrees: Double = 0.0
+    var opacity: Double = 1.0
+    var dustSpread: CGFloat = 0.0
+    var dustAlpha: Double = 0.0
+
+    static func evaluate(at t: Double, phase: Double, side: CGFloat = 90.0) -> HardFallPose {
         let local = (t + phase).truncatingRemainder(dividingBy: 3.0)
-        let s = sin(local * .pi * 2.0 / 3.0)
-        let c = cos(local * .pi * 2.0 / 3.0)
-        return Pose(
-            offsetY: CGFloat(s * 24.0),
-            scaleX: CGFloat(1.0 + 0.18 * c),
-            scaleY: CGFloat(1.0 - 0.18 * c),
-            degrees: s * 14.0,
-            opacity: 0.75 + 0.25 * abs(c),
-            dustCount: 4
-        )
+        let dropDist = side * 0.475 // 42.75 pt for side=90 (matches Typetoon 0.475 * side)
+        if local < 0.9 {
+            let u = local / 0.9
+            let y = -dropDist * CGFloat(1.0 - u * u)
+            return HardFallPose(
+                offsetY: y,
+                scaleX: CGFloat(1.0 - 0.06 * u),
+                scaleY: CGFloat(1.0 + 0.08 * u),
+                degrees: -6.0 * (1.0 - u),
+                opacity: 0.85 + 0.15 * u,
+                dustSpread: 0,
+                dustAlpha: 0
+            )
+        } else {
+            let dt = local - 0.9 // 0 ..< 2.1s
+            let decay = exp(-2.2 * dt)
+            let hop = abs(sin(dt * .pi * 2.4)) * Double(dropDist * 0.45) * decay
+            let ring = cos(dt * 14.0) * exp(-4.5 * dt)
+            let sx = max(0.65, 1.0 + 0.55 * ring)
+            let sy = max(0.45, 1.0 - 0.55 * ring)
+            let rot = sin(dt * 8.0) * 12.0 * decay
+            let dustLife = max(0.0, 1.0 - dt / 0.75)
+            return HardFallPose(
+                offsetY: CGFloat(-hop),
+                scaleX: CGFloat(sx),
+                scaleY: CGFloat(sy),
+                degrees: rot,
+                opacity: 1.0,
+                dustSpread: CGFloat(min(dt, 0.75) * 32.0),
+                dustAlpha: dustLife * 0.55
+            )
+        }
     }
 }
 
-// Global body counter for measurement
 final class BenchCounters {
     static var bodyRuns: Int = 0
 }
 
 // MARK: - Mode A: Typetoon 1.0 Anti-pattern SwiftUI
-// - 50 individual TimelineViews
+// - 50 individual TimelineViews running Hard Fall
 // - Per-frame .environment writes
 // - Redraws 18 polygons with gradients + shadow in SwiftUI.Canvas every frame
-// - .overlay ForEach dust circles
+// - .overlay ForEach drawing 4 impact dust circles per character (200 dust views)
 
 private struct WrittenEnvKey: EnvironmentKey { static let defaultValue: Double = 0 }
 private struct PaintedEnvKey: EnvironmentKey { static let defaultValue: Double = 0 }
@@ -179,7 +201,7 @@ struct ModeA_BadSwiftUI: View {
                 let y = CGFloat(row) * 140 + 110
                 TimelineView(.animation) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
-                    let pose = Pose.evaluate(at: t, phase: Double(idx) * 0.17)
+                    let pose = HardFallPose.evaluate(at: t, phase: Double(idx) * 0.17, side: side)
                     BadCharacterCanvas(side: side)
                         .environment(\.writtenVal, t)
                         .environment(\.paintedVal, Double(pose.offsetY))
@@ -188,11 +210,13 @@ struct ModeA_BadSwiftUI: View {
                         .offset(x: 0, y: pose.offsetY)
                         .opacity(pose.opacity)
                         .overlay {
-                            ForEach(0..<pose.dustCount, id: \.self) { d in
+                            ForEach(0..<4, id: \.self) { d in
+                                let dir: CGFloat = d < 2 ? -1 : 1
+                                let mag: CGFloat = (d == 0 || d == 3) ? 1.0 : 0.55
                                 Circle()
-                                    .fill(Color.gray.opacity(0.35))
+                                    .fill(Color.gray.opacity(pose.dustAlpha))
                                     .frame(width: 6, height: 6)
-                                    .offset(x: CGFloat(d - 2) * 10, y: side * 0.45)
+                                    .offset(x: dir * (10 + pose.dustSpread * mag), y: side * 0.45)
                             }
                         }
                 }
@@ -203,10 +227,7 @@ struct ModeA_BadSwiftUI: View {
     }
 }
 
-// MARK: - Mode B1: Guide-Optimized Pure SwiftUI (Single TimelineView + Single Canvas + Pre-rendered Texture)
-// - 1 TimelineView (leaf) + 1 Canvas node for ALL 50 characters + ALL 200 dust particles
-// - Static 18-part fox pre-rendered once to CGImage (resolved once inside Canvas)
-// - Zero .environment writes, zero ForEach nodes, 1 body per frame total!
+// MARK: - Mode B1: Guide-Optimized Pure SwiftUI (Single TimelineView + Single Canvas + Cached Texture + 200 Dust)
 
 struct ModeB1_SingleCanvasSwiftUI: View {
     let count = 50
@@ -230,7 +251,7 @@ struct ModeB1_SingleCanvasSwiftUI: View {
                     let row = idx / 10
                     let cx = CGFloat(col) * 118 + 90
                     let cy = CGFloat(row) * 140 + 110
-                    let pose = Pose.evaluate(at: t, phase: Double(idx) * 0.17)
+                    let pose = HardFallPose.evaluate(at: t, phase: Double(idx) * 0.17, side: side)
 
                     context.drawLayer { layerCtx in
                         layerCtx.opacity = pose.opacity
@@ -239,11 +260,17 @@ struct ModeB1_SingleCanvasSwiftUI: View {
                         layerCtx.scaleBy(x: pose.scaleX, y: pose.scaleY)
                         layerCtx.draw(resolved, in: rect)
                     }
-                    // Dust drawn directly in same Canvas (0 View nodes!)
-                    for d in 0..<pose.dustCount {
-                        let dx = cx + CGFloat(d - 2) * 10 - 3
-                        let dy = cy + pose.offsetY + side * 0.45 - 3
-                        context.fill(Path(ellipseIn: CGRect(x: dx, y: dy, width: 6, height: 6)), with: .color(.gray.opacity(0.35)))
+                    if pose.dustAlpha > 0.01 {
+                        for d in 0..<4 {
+                            let dir: CGFloat = d < 2 ? -1 : 1
+                            let mag: CGFloat = (d == 0 || d == 3) ? 1.0 : 0.55
+                            let dx = cx + dir * (10 + pose.dustSpread * mag) - 3
+                            let dy = cy + side * 0.45 - 3
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: dx, y: dy, width: 6, height: 6)),
+                                with: .color(.gray.opacity(pose.dustAlpha))
+                            )
+                        }
                     }
                 }
             }
@@ -253,32 +280,83 @@ struct ModeB1_SingleCanvasSwiftUI: View {
     }
 }
 
-// MARK: - Mode B2: Guide-Optimized Pure SwiftUI (Declarative withAnimation + Pre-rendered Image, ZERO TimelineView, ZERO per-frame body!)
+// MARK: - Mode B2: Guide-Optimized Pure SwiftUI (Native KeyframeAnimator Hard Fall + Cached Image + 200 Dust, ZERO TimelineView)
 
-struct AnimatedDeclarativeFox: View {
+struct KeyframeHardFallFox: View {
     let sprite: Image
     let side: CGFloat
-    let delay: Double
-    @State private var active = false
+    let phaseDelay: Double
+    @State private var started = false
 
     var body: some View {
-        let _ = { BenchCounters.bodyRuns += 1 }()
-        sprite
-            .resizable()
-            .frame(width: side, height: side)
-            .scaleEffect(x: active ? 1.18 : 0.82, y: active ? 0.82 : 1.18)
-            .rotationEffect(.degrees(active ? 14 : -14))
-            .offset(y: active ? 24 : -24)
-            .opacity(active ? 1.0 : 0.75)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true).delay(delay)) {
-                    active = true
+        KeyframeAnimator(initialValue: HardFallPose(), repeating: started) { v in
+            let _ = { BenchCounters.bodyRuns += 1 }()
+            ZStack {
+                sprite
+                    .resizable()
+                    .frame(width: side, height: side)
+                    .scaleEffect(x: v.scaleX, y: v.scaleY)
+                    .rotationEffect(.degrees(v.degrees))
+                    .offset(y: v.offsetY)
+                    .opacity(v.opacity)
+
+                // 4 impact dust circles driven by same KeyframeAnimator tracks (200 total)
+                Group {
+                    Circle().fill(Color.gray.opacity(v.dustAlpha)).frame(width: 6, height: 6).offset(x: -(10 + v.dustSpread), y: side * 0.45)
+                    Circle().fill(Color.gray.opacity(v.dustAlpha)).frame(width: 6, height: 6).offset(x: -(10 + v.dustSpread * 0.55), y: side * 0.45)
+                    Circle().fill(Color.gray.opacity(v.dustAlpha)).frame(width: 6, height: 6).offset(x: 10 + v.dustSpread * 0.55, y: side * 0.45)
+                    Circle().fill(Color.gray.opacity(v.dustAlpha)).frame(width: 6, height: 6).offset(x: 10 + v.dustSpread, y: side * 0.45)
                 }
             }
+        } keyframes: { _ in
+            // 0.9s quadratic drop -> 2.1s damped elastic hops (total 3.0s)
+            KeyframeTrack(\.offsetY) {
+                CubicKeyframe(0.0, duration: 0.9)
+                SpringKeyframe(-19.2, duration: 0.35, spring: .smooth)
+                CubicKeyframe(0.0, duration: 0.35)
+                SpringKeyframe(-8.6, duration: 0.30, spring: .smooth)
+                CubicKeyframe(0.0, duration: 0.30)
+                SpringKeyframe(-3.2, duration: 0.25, spring: .smooth)
+                CubicKeyframe(0.0, duration: 0.55)
+            }
+            // Impact squash (+55% X / -55% Y) at t = 0.9s then damped ring back to 1.0
+            KeyframeTrack(\.scaleX) {
+                LinearKeyframe(0.94, duration: 0.88)
+                SpringKeyframe(1.55, duration: 0.14, spring: .bouncy)
+                SpringKeyframe(1.0, duration: 1.98, spring: .bouncy(duration: 0.6, extraBounce: 0.3))
+            }
+            KeyframeTrack(\.scaleY) {
+                LinearKeyframe(1.08, duration: 0.88)
+                SpringKeyframe(0.45, duration: 0.14, spring: .bouncy)
+                SpringKeyframe(1.0, duration: 1.98, spring: .bouncy(duration: 0.6, extraBounce: 0.3))
+            }
+            KeyframeTrack(\.degrees) {
+                LinearKeyframe(0.0, duration: 0.9)
+                SpringKeyframe(10.0, duration: 0.35, spring: .bouncy)
+                SpringKeyframe(-6.0, duration: 0.45, spring: .bouncy)
+                SpringKeyframe(0.0, duration: 1.30, spring: .smooth)
+            }
+            KeyframeTrack(\.dustSpread) {
+                LinearKeyframe(0.0, duration: 0.9)
+                CubicKeyframe(26.0, duration: 0.75)
+                LinearKeyframe(0.0, duration: 1.35)
+            }
+            KeyframeTrack(\.dustAlpha) {
+                LinearKeyframe(0.0, duration: 0.89)
+                LinearKeyframe(0.55, duration: 0.02)
+                CubicKeyframe(0.0, duration: 0.74)
+                LinearKeyframe(0.0, duration: 1.35)
+            }
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + phaseDelay) {
+                started = true
+            }
+        }
     }
 }
 
-struct ModeB2_DeclarativeSwiftUI: View {
+struct ModeB2_KeyframeSwiftUI: View {
     let count = 50
     let side: CGFloat = 90
     let sprite: Image
@@ -296,7 +374,7 @@ struct ModeB2_DeclarativeSwiftUI: View {
                 let row = idx / 10
                 let x = CGFloat(col) * 118 + 90
                 let y = CGFloat(row) * 140 + 110
-                AnimatedDeclarativeFox(sprite: sprite, side: side, delay: Double(idx % 10) * 0.12)
+                KeyframeHardFallFox(sprite: sprite, side: side, phaseDelay: Double(idx % 10) * 0.04)
                     .position(x: x, y: y)
             }
         }
@@ -304,7 +382,7 @@ struct ModeB2_DeclarativeSwiftUI: View {
     }
 }
 
-// MARK: - Mode C: Core Animation Baseline (50 CALayers + CABasicAnimation pushed once to Render Server)
+// MARK: - Mode C: Core Animation Baseline (50x CALayer Hard Fall CAAnimationGroup + CASpringAnimation + 200 Dust Layers)
 
 final class CoreAnimationStageView: NSView {
     override init(frame: NSRect) {
@@ -318,11 +396,14 @@ final class CoreAnimationStageView: NSView {
     private func setupLayers() {
         guard let root = layer else { return }
         let cg = renderCharacterCGImage(side: 90, scale: 2.0)
+        let cycle: CFTimeInterval = 3.0
+
         for idx in 0..<50 {
             let col = idx % 10
             let row = idx / 10
             let x = CGFloat(col) * 118 + 90
             let y = 800 - (CGFloat(row) * 140 + 110)
+            let timeOffset = CFTimeInterval(idx % 10) * 0.17
 
             let l = CALayer()
             l.bounds = CGRect(x: 0, y: 0, width: 90, height: 90)
@@ -331,39 +412,87 @@ final class CoreAnimationStageView: NSView {
             l.contentsScale = 2.0
             root.addSublayer(l)
 
-            let move = CABasicAnimation(keyPath: "position.y")
-            move.fromValue = y - 24
-            move.toValue = y + 24
-            move.duration = 1.5
-            move.autoreverses = true
-            move.repeatCount = .infinity
-            move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            l.add(move, forKey: "move")
+            // 0.9s cubic drop + damped hops (matches Typetoon Hard Fall)
+            let drop = CABasicAnimation(keyPath: "transform.translation.y")
+            drop.fromValue = 42.75
+            drop.toValue = 0.0
+            drop.beginTime = 0.0
+            drop.duration = 0.9
+            drop.timingFunction = CAMediaTimingFunction(controlPoints: 1/3, 0, 2/3, 1/3)
 
-            let rot = CABasicAnimation(keyPath: "transform.rotation.z")
-            rot.fromValue = -14.0 * .pi / 180.0
-            rot.toValue = 14.0 * .pi / 180.0
-            rot.duration = 1.5
-            rot.autoreverses = true
-            rot.repeatCount = .infinity
-            rot.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            l.add(rot, forKey: "rot")
+            let hop1 = CASpringAnimation(keyPath: "transform.translation.y")
+            hop1.fromValue = 19.2
+            hop1.toValue = 0.0
+            hop1.mass = 1.0
+            hop1.stiffness = 140.0
+            hop1.damping = 10.0
+            hop1.beginTime = 0.9
+            hop1.duration = 2.1
 
-            let sx = CABasicAnimation(keyPath: "transform.scale.x")
-            sx.fromValue = 0.82
-            sx.toValue = 1.18
-            sx.duration = 1.5
-            sx.autoreverses = true
-            sx.repeatCount = .infinity
-            l.add(sx, forKey: "sx")
+            let squashX = CASpringAnimation(keyPath: "transform.scale.x")
+            squashX.fromValue = 1.55
+            squashX.toValue = 1.0
+            squashX.mass = 1.0
+            squashX.stiffness = 220.0
+            squashX.damping = 12.0
+            squashX.beginTime = 0.9
+            squashX.duration = 2.1
 
-            let op = CABasicAnimation(keyPath: "opacity")
-            op.fromValue = 0.75
-            op.toValue = 1.0
-            op.duration = 1.5
-            op.autoreverses = true
-            op.repeatCount = .infinity
-            l.add(op, forKey: "op")
+            let squashY = CASpringAnimation(keyPath: "transform.scale.y")
+            squashY.fromValue = 0.45
+            squashY.toValue = 1.0
+            squashY.mass = 1.0
+            squashY.stiffness = 220.0
+            squashY.damping = 12.0
+            squashY.beginTime = 0.9
+            squashY.duration = 2.1
+
+            let rot = CASpringAnimation(keyPath: "transform.rotation.z")
+            rot.fromValue = 10.0 * .pi / 180.0
+            rot.toValue = 0.0
+            rot.mass = 1.0
+            rot.stiffness = 120.0
+            rot.damping = 9.0
+            rot.beginTime = 0.9
+            rot.duration = 2.1
+
+            let group = CAAnimationGroup()
+            group.animations = [drop, hop1, squashX, squashY, rot]
+            group.duration = cycle
+            group.repeatCount = .infinity
+            group.timeOffset = timeOffset
+            l.add(group, forKey: "hardFall")
+
+            // 4 dust CALayers per character (200 total)
+            for d in 0..<4 {
+                let dir: CGFloat = d < 2 ? -1 : 1
+                let mag: CGFloat = (d == 0 || d == 3) ? 1.0 : 0.55
+                let dust = CALayer()
+                dust.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
+                dust.cornerRadius = 3
+                dust.backgroundColor = NSColor.gray.cgColor
+                dust.opacity = 0
+                dust.position = CGPoint(x: x + dir * 10, y: y - 40.5)
+                root.addSublayer(dust)
+
+                let spread = CABasicAnimation(keyPath: "transform.translation.x")
+                spread.fromValue = 0
+                spread.toValue = dir * 26.0 * mag
+                spread.beginTime = 0.9
+                spread.duration = 0.75
+
+                let fade = CAKeyframeAnimation(keyPath: "opacity")
+                fade.values = [0.0, 0.0, 0.55, 0.0, 0.0]
+                fade.keyTimes = [0.0, 0.295, 0.30, 0.55, 1.0]
+                fade.duration = cycle
+
+                let dGroup = CAAnimationGroup()
+                dGroup.animations = [spread, fade]
+                dGroup.duration = cycle
+                dGroup.repeatCount = .infinity
+                dGroup.timeOffset = timeOffset
+                dust.add(dGroup, forKey: "dust")
+            }
         }
     }
 }
@@ -383,7 +512,7 @@ final class BenchRunner: NSObject {
             backing: .buffered,
             defer: false
         )
-        window.title = "Typetoon 50-Character Benchmark"
+        window.title = "Typetoon Hard Fall 50-Character + 200-Dust Benchmark"
         super.init()
     }
 
@@ -396,15 +525,15 @@ final class BenchRunner: NSObject {
         NSApp.activate(ignoringOtherApps: true)
 
         let cases: [(String, () -> NSView)] = [
-            ("A_Bad_SwiftUI (50x Timeline + Env + 18-poly Canvas + ForEach)", { NSHostingView(rootView: ModeA_BadSwiftUI()) }),
-            ("B1_Opt_SwiftUI (1x Timeline + 1x Canvas + Cached Texture)", { NSHostingView(rootView: ModeB1_SingleCanvasSwiftUI()) }),
-            ("B2_Opt_SwiftUI (withAnimation + Cached Image, 0 Timeline)", { NSHostingView(rootView: ModeB2_DeclarativeSwiftUI()) }),
-            ("C_CoreAnimation (50x CALayer + CABasicAnimation)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800)) }),
+            ("A_Bad_SwiftUI (50x Timeline + Env + 18-poly Canvas + 200 Dust)", { NSHostingView(rootView: ModeA_BadSwiftUI()) }),
+            ("B1_Opt_SwiftUI (1x Timeline + 1x Canvas + Texture + 200 Dust)", { NSHostingView(rootView: ModeB1_SingleCanvasSwiftUI()) }),
+            ("B2_Opt_SwiftUI (50x KeyframeAnimator + Texture + 200 Dust)", { NSHostingView(rootView: ModeB2_KeyframeSwiftUI()) }),
+            ("C_CoreAnimation (50x CAAnimationGroup + 200 Dust Layers)", { CoreAnimationStageView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800)) }),
         ]
 
         func runNext(_ idx: Int) {
             guard idx < cases.count else {
-                print("\n=== BENCHMARK SUMMARY (macOS Release -O, 1280x800, 50 Animated 18-Poly Characters) ===")
+                print("\n=== BENCHMARK SUMMARY (macOS Release -O, 1280x800, 50 Hard-Fall 18-Poly Characters + 200 Dust) ===")
                 for r in results { print(r) }
                 fflush(stdout)
                 exit(0)
@@ -414,8 +543,7 @@ final class BenchRunner: NSObject {
             BenchCounters.bodyRuns = 0
             window.contentView = factory()
 
-            // 0.6s settle warm-up
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 self.timestamps.removeAll()
                 BenchCounters.bodyRuns = 0
                 let cpuStart = currentProcessCPUTimeSec()
@@ -425,7 +553,6 @@ final class BenchRunner: NSObject {
                 link.add(to: .main, forMode: .common)
                 self.displayLink = link
 
-                // 2.5s measurement window
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                     link.invalidate()
                     self.displayLink = nil
@@ -447,13 +574,12 @@ final class BenchRunner: NSObject {
                     }
 
                     let line = String(
-                        format: "%-62s | FPS: %5.1f | MaxGap: %5.1f ms | CPU: %5.1f%% | PhysMem: %5.1f MB | BodyRuns: %d",
+                        format: "%-64s | FPS: %5.1f | MaxGap: %5.1f ms | CPU: %5.1f%% | PhysMem: %5.1f MB | BodyRuns: %d",
                         (name as NSString).utf8String!, fps, maxGapMs, cpuPct, memMB, bodyRuns
                     )
                     self.results.append(line)
                     print(line)
                     fflush(stdout)
-                    // Clear view between cases
                     self.window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         runNext(idx + 1)

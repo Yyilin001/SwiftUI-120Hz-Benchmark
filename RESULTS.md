@@ -1,25 +1,19 @@
-# Raw Benchmark Telemetry
+# Raw Benchmark Telemetry (Faithful Hard Fall + 200 Dust Particles)
 
 ## Test Environment
 - **Hardware**: Apple M4 Pro (ProMotion 120 Hz)
 - **OS**: macOS 27.2.1 (Build 26B131)
 - **Compiler**: `Apple Swift version 6.4.2` (`xcrun swiftc -O` Release mode)
 - **Window**: `1280 × 800` points
-- **Scene**: 50 animated characters, each composed of 18 filled polygons with linear gradients + drop shadow, animating vertical bounce + squash/stretch scale + rotation + opacity simultaneously.
-- **Sampling Window**: `0.6 s` warm-up + `2.5 s` measurement window per mode.
-
-## Metrics Methodology
-- **FPS & MaxGap**: Measured via `NSWindow.displayLink(target:selector:)` (`CADisplayLink`) timestamps on the main run loop.
-- **Process CPU%**: `(delta(ru_utime + ru_stime) / wallElapsed) * 100.0` via `getrusage(RUSAGE_SELF)` (same process-local CPU metric used in the original Typetoon post; note that Core Animation's compositor work moves to the out-of-process `WindowServer`).
-- **Physical Memory (`phys_footprint`)**: Mach `task_info(TASK_VM_INFO)` in MiB.
-- **BodyRuns**: Exact count of SwiftUI `body` evaluations during the 2.5-second measurement window.
+- **Scene**: 50 animated 18-polygon characters (linear gradients + drop shadow) running a faithful 3.0s multi-stage **Hard Fall** (0.9s quadratic drop + impact squash `+55% X / -55% Y` + 2.1s damped elastic hops + rotation wobble) plus **200 animated impact dust particles** (4 per character).
+- **Sampling Window**: `0.8 s` warm-up + `2.5 s` measurement window per mode.
 
 ## Raw Output
 
 ```text
-=== BENCHMARK SUMMARY (macOS Release -O, 1280x800, 50 Animated 18-Poly Characters) ===
-A_Bad_SwiftUI (50x Timeline + Env + 18-poly Canvas + ForEach)  | FPS:  39.5 | MaxGap:  58.7 ms | CPU:  77.3% | PhysMem: 266.6 MB | BodyRuns: 9950
-B1_Opt_SwiftUI (1x Timeline + 1x Canvas + Cached Texture)      | FPS: 117.6 | MaxGap:  20.4 ms | CPU:  10.7% | PhysMem: 289.7 MB | BodyRuns: 293
-B2_Opt_SwiftUI (withAnimation + Cached Image, 0 Timeline)      | FPS: 120.0 | MaxGap:   8.3 ms | CPU:   9.3% | PhysMem:  50.6 MB | BodyRuns: 0
-C_CoreAnimation (50x CALayer + CABasicAnimation)               | FPS: 120.0 | MaxGap:   8.3 ms | CPU:   0.7% | PhysMem:  49.5 MB | BodyRuns: 0
+=== BENCHMARK SUMMARY (macOS Release -O, 1280x800, 50 Hard-Fall 18-Poly Characters + 200 Dust) ===
+A_Bad_SwiftUI (50x Timeline + Env + 18-poly Canvas + 200 Dust)   | FPS:  34.9 | MaxGap:  87.9 ms | CPU: 100.3% | PhysMem: 276.0 MB | BodyRuns: 12400
+B1_Opt_SwiftUI (1x Timeline + 1x Canvas + Texture + 200 Dust)    | FPS: 120.0 | MaxGap:   8.3 ms | CPU:   9.8% | PhysMem: 289.3 MB | BodyRuns: 300
+B2_Opt_SwiftUI (50x KeyframeAnimator + Texture + 200 Dust)       | FPS: 120.0 | MaxGap:   8.3 ms | CPU:  18.0% | PhysMem:  59.9 MB | BodyRuns: 15750
+C_CoreAnimation (50x CAAnimationGroup + 200 Dust Layers)         | FPS: 120.0 | MaxGap:   8.3 ms | CPU:   0.8% | PhysMem:  45.5 MB | BodyRuns: 0
 ```
